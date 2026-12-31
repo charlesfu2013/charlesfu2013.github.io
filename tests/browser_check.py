@@ -42,9 +42,10 @@ def make_driver():
     options = Options()
     options.add_argument("--headless=new")
     options.add_argument("--no-sandbox")
-    options.add_argument("--disable-gpu")
     options.add_argument("--hide-scrollbars")
     options.add_argument("--mute-audio")
+    options.add_argument("--enable-unsafe-swiftshader")
+    options.add_argument("--ignore-gpu-blocklist")
     options.add_argument("--force-device-scale-factor=1")
     options.add_argument("--window-size=1600,1200")
     options.set_capability("goog:loggingPrefs", {"browser": "ALL"})
@@ -287,9 +288,9 @@ def test_structure_and_desktop_hero(driver):
     reset_page(driver)
     clear_logs(driver)
     wait_until(
-        lambda: js(driver, "const s = window.Sky2027.getState(); return s.rockets + s.particles > 0;"),
+        lambda: js(driver, "return window.Sky2027.getState().form > 0.98;"),
         timeout=5,
-        message="automatic fireworks activity",
+        message="particle sculpture to finish forming",
     )
     js(driver, "window.scrollTo(0, 0); window.Sky2027.launchShowcase(false);")
     wait_until(
@@ -307,7 +308,9 @@ def test_structure_and_desktop_hero(driver):
     check(metrics["actions"]["bottom"] <= metrics["vh"] - 8, f"desktop CTAs below fold: {metrics['actions']['bottom']}")
     check(metrics["footDisplay"] != "none" and metrics["foot"]["bottom"] <= metrics["vh"] - 2, "desktop scroll cue is not inside first viewport")
     check(not intersects(metrics["countdown"], metrics["skyToggle"]), "desktop sky toggle overlaps countdown")
-    check(metrics["skyLayers"] == {k: True for k in ["aurora", "tree", "snow", "meteors", "fireworks"]}, "default atmosphere layers are not all on")
+    check(metrics["skyLayers"] == {k: True for k in ["aurora", "snow", "meteors", "fireworks"]}, "default atmosphere layers are not all on")
+    check(js(driver, "return window.Sky2027.getState().webgl === true;"), "WebGL scene is not active in the browser")
+    check(js(driver, "return window.Sky2027.getMode();") == "2027", "default 3D sculpture mode is not 2027")
     check(len(metrics["values"]) == 4 and all(value["font"] >= 70 for value in metrics["values"]), "desktop countdown numerals are missing or too small")
 
     audit = audit_markup(driver)
@@ -338,6 +341,11 @@ def test_structure_and_desktop_hero(driver):
 def test_countdown_states_and_celebration(driver):
     reset_page(driver)
     clear_logs(driver)
+    wait_until(
+        lambda: js(driver, "return window.Sky2027.getState().form > 0.98;"),
+        timeout=5,
+        message="sculpture forming before countdown state tests",
+    )
     target = js(driver, "return window.Countdown2027.TARGET_MS;")
 
     freeze_now(driver, target - 3_600_000)
@@ -391,6 +399,8 @@ def test_sky_lab(driver):
     reset_page(driver)
     clear_logs(driver)
     check(js(driver, "return Object.values(window.Sky2027.getLayers()).every(Boolean);"), "atmosphere layers should default to on")
+    check(js(driver, "return window.Sky2027.getMode();") == "2027", "default sculpture mode should be 2027")
+    check(js(driver, "return window.Sky2027.getState().webgl === true;"), "WebGL scene is not active")
     open_lab_with_pointer(driver)
     time.sleep(0.35)
     panel_metrics = js(
@@ -404,19 +414,25 @@ def test_sky_lab(driver):
           vw: innerWidth, vh: innerHeight,
           options: [...document.querySelectorAll('#sky-lab-panel [data-layer]')].map(button => ({
             layer: button.dataset.layer, pressed: button.getAttribute('aria-pressed'), text: button.innerText.trim()
+          })),
+          modes: [...document.querySelectorAll('#sky-lab-panel [data-mode]')].map(button => ({
+            mode: button.dataset.mode, pressed: button.getAttribute('aria-pressed'), text: button.innerText.trim()
           }))
         };
         """,
     )
     check(not panel_metrics["hidden"] and panel_metrics["expanded"] == "true", "sky lab did not open")
     check(panel_metrics["left"] >= -1 and panel_metrics["top"] >= -1 and panel_metrics["right"] <= panel_metrics["vw"] + 1 and panel_metrics["bottom"] <= panel_metrics["vh"] + 1, "sky lab panel is outside viewport")
-    check(len(panel_metrics["options"]) == 5 and all(option["pressed"] == "true" for option in panel_metrics["options"]), "sky lab should expose five enabled options")
+    check(len(panel_metrics["options"]) == 4 and all(option["pressed"] == "true" for option in panel_metrics["options"]), "sky lab should expose four enabled atmosphere layers")
     check(
-        [option["layer"] for option in panel_metrics["options"]] == ["aurora", "tree", "snow", "meteors", "fireworks"],
+        [option["layer"] for option in panel_metrics["options"]] == ["aurora", "snow", "meteors", "fireworks"],
         "unexpected sky lab layer order",
     )
+    check(len(panel_metrics["modes"]) == 2, "sky lab should expose two sculpture modes")
+    check([mode["mode"] for mode in panel_metrics["modes"]] == ["2027", "tree"], "unexpected sculpture mode order")
+    check([mode["pressed"] for mode in panel_metrics["modes"]] == ["true", "false"], "default sculpture mode buttons are wrong")
     driver.save_screenshot(str(OUT / "desktop-sky-lab.png"))
-    note("sky lab panel opens with five atmosphere switches")
+    note("scene panel opens with two sculpture modes and four atmosphere layers")
 
     ActionChains(driver).send_keys(Keys.ESCAPE).perform()
     wait_until(lambda: js(driver, "return document.getElementById('sky-lab-panel').hidden;"), 2, message="sky lab closing with Escape")
@@ -425,26 +441,37 @@ def test_sky_lab(driver):
     toggle = driver.find_element(By.ID, "sky-lab-toggle")
     toggle.send_keys(Keys.ENTER)
     wait_until(lambda: js(driver, "return !document.getElementById('sky-lab-panel').hidden;"), 2, message="keyboard sky lab open")
-    check(js(driver, "return document.activeElement.dataset.layer || '';") == "aurora", "keyboard open did not focus first atmosphere option")
+    check(js(driver, "return document.activeElement.dataset.mode || '';") == "2027", "keyboard open did not focus the first sculpture mode")
+    ActionChains(driver).send_keys(Keys.TAB).perform()
+    check(js(driver, "return document.activeElement.dataset.mode || '';") == "tree", "Tab did not move focus to the star-tree mode")
     ActionChains(driver).send_keys(Keys.SPACE).perform()
-    wait_until(lambda: js(driver, "return window.Sky2027.getLayers().aurora === false;"), 2, message="aurora toggle by keyboard")
-    check(js(driver, "return document.documentElement.dataset.aurora;") == "off", "aurora CSS layer was not switched off")
-    check(js(driver, "return JSON.parse(localStorage.getItem('charlesfu-2027-sky-v1')).aurora;") is False, "aurora preference was not persisted")
+    wait_until(lambda: js(driver, "return window.Sky2027.getMode() === 'tree';"), 2, message="star-tree mode selected by keyboard")
+    wait_until(lambda: js(driver, "return window.Sky2027.getState().morph > 0.35;"), 3, message="GPU morph toward the star tree")
+    check(js(driver, "return document.querySelector('#sky-lab-panel [data-mode=tree]').getAttribute('aria-pressed');") == "true", "tree mode button was not marked pressed")
+    stored = js(driver, "return JSON.parse(localStorage.getItem('charlesfu-2027-sky-v2'));")
+    check(stored["mode"] == "tree", "sculpture mode preference was not persisted")
     ActionChains(driver).send_keys(Keys.ESCAPE).perform()
-    wait_until(lambda: js(driver, "return document.getElementById('sky-lab-panel').hidden;"), 2, message="sky lab closing after keyboard toggle")
-    note("sky lab supports keyboard open, toggle and Escape with focus return")
+    wait_until(lambda: js(driver, "return document.getElementById('sky-lab-panel').hidden;"), 2, message="sky lab closing after keyboard mode switch")
+    check(js(driver, "return document.activeElement.id;") == "sky-lab-toggle", "Escape did not restore focus after the mode switch")
+    note("scene panel supports keyboard mode switching with GPU morph and focus return")
 
-    for layer in ["tree", "snow", "meteors", "fireworks"]:
+    open_lab_with_pointer(driver)
+    driver.find_element(By.CSS_SELECTOR, "#sky-lab-panel [data-mode='2027']").click()
+    wait_until(lambda: js(driver, "return window.Sky2027.getMode() === '2027';"), 2, message="returning to 2027 mode")
+    ActionChains(driver).send_keys(Keys.ESCAPE).perform()
+    wait_until(lambda: js(driver, "return document.getElementById('sky-lab-panel').hidden;"), 2, message="sky lab close before layer tests")
+
+    for layer in ["aurora", "snow", "meteors", "fireworks"]:
         open_lab_with_pointer(driver)
         driver.find_element(By.CSS_SELECTOR, f"#sky-lab-panel [data-layer='{layer}']").click()
         wait_until(lambda layer=layer: js(driver, "return window.Sky2027.getLayers()[arguments[0]] === false;", layer), 2, message=f"{layer} toggle off")
 
     layers = js(driver, "return window.Sky2027.getLayers();")
     check(layers == {k: False for k in layers}, f"not all atmosphere layers turned off: {layers}")
-    check(js(driver, "return document.documentElement.dataset.aurora;") == "off", "aurora CSS layer should be off when all layers are off")
     check(js(driver, "return window.Sky2027.launchAt(720, 220);") is False, "sky clicks should not launch fireworks when the fireworks layer is off")
-    stored = js(driver, "return JSON.parse(localStorage.getItem('charlesfu-2027-sky-v1'));")
-    check(all(value is False for value in stored.values()), "all-off sky preferences were not saved")
+    stored = js(driver, "return JSON.parse(localStorage.getItem('charlesfu-2027-sky-v2'));")
+    check(all(value is False for value in stored["layers"].values()), "all-off sky preferences were not saved")
+    check(stored["mode"] == "2027", "mode preference should still be 2027")
     ActionChains(driver).send_keys(Keys.ESCAPE).perform()
 
     driver.refresh()
@@ -459,9 +486,18 @@ def test_sky_lab(driver):
     wait_until(lambda: js(driver, "return window.Sky2027.getLayers().fireworks === true;"), 2, message="fireworks auto-enabled by launch button")
     wait_until(lambda: js(driver, "return window.Sky2027.getState().rockets > 0;"), 2, message="showcase rockets after launch button")
     check(js(driver, "return document.querySelector('#sky-lab-panel [data-layer=fireworks]').getAttribute('aria-pressed');") == "true", "fireworks switch did not update when enabled by launch button")
-    js(driver, "['aurora', 'tree', 'snow', 'meteors'].forEach(name => window.Sky2027.setLayer(name, true));")
+    js(driver, "['aurora', 'snow', 'meteors'].forEach(name => window.Sky2027.setLayer(name, true));")
     check(js(driver, "return Object.values(window.Sky2027.getLayers()).every(Boolean);"), "failed to restore atmosphere layers")
     note("sky lab preferences persist and launch button re-enables fireworks")
+
+    js(driver, "window.Sky2027.setMode('tree');")
+    wait_until(lambda: js(driver, "return window.Sky2027.getMode() === 'tree';"), 2, message="tree mode set through API")
+    driver.refresh()
+    wait_ready(driver)
+    check(js(driver, "return window.Sky2027.getMode();") == "tree", "sculpture mode did not survive reload")
+    check(js(driver, "return document.querySelector('#sky-lab-panel [data-mode=tree]').getAttribute('aria-pressed');") == "true", "tree mode button not restored after reload")
+    check(js(driver, "return window.Sky2027.getState().mode;") == "tree", "scene state mode was not restored after reload")
+    note("sculpture mode persists across reloads")
     collect_logs(driver, "sky-lab")
 
 
@@ -606,7 +642,7 @@ def assert_viewport(driver, metrics, label):
         check(not intersects(metrics["actions"], metrics["skyToggle"]), f"{label}: sky toggle overlaps CTAs")
     if metrics["footDisplay"] != "none" and metrics["foot"]["top"] < metrics["actions"]["bottom"]:
         check(not intersects(metrics["foot"], metrics["actions"]), f"{label}: scroll cue overlaps CTAs")
-    if vw >= 1100:
+    if vw >= 960:
         check(metrics["hero"]["height"] <= vh + 1, f"{label}: desktop hero is taller than viewport ({metrics['hero']['height']})")
         check(metrics["actions"]["bottom"] <= vh - 8, f"{label}: desktop CTAs are below the fold ({metrics['actions']['bottom']})")
         if metrics["footDisplay"] != "none":
@@ -619,24 +655,31 @@ def test_viewports(driver):
         (1440, 900, False),
         (1366, 768, False),
         (1280, 800, False),
+        (960, 900, False),
         (1024, 768, False),
         (768, 1024, False),
         (390, 844, True),
         (375, 667, True),
         (320, 568, True),
     ]
-    screenshot_labels = {"1366x768", "1280x800", "1024x768", "768x1024", "390x844", "375x667", "320x568"}
+    screenshot_labels = {"1366x768", "1280x800", "960x900", "1024x768", "768x1024", "390x844", "375x667", "320x568"}
     for width, height, mobile in viewports:
         label = f"{width}x{height}"
         set_viewport(driver, width, height, mobile=mobile, dsf=1)
         reset_page(driver)
         clear_logs(driver)
         wait_until(
-            lambda: js(driver, "const s = window.Sky2027.getState(); return s.rockets + s.particles > 0;"),
-            timeout=4,
-            message=f"{label} atmosphere activity",
+            lambda: js(driver, "return window.Sky2027.getState().form > 0.98;"),
+            timeout=5,
+            message=f"{label} particle sculpture forming",
         )
-        time.sleep(0.25)
+        js(driver, "window.scrollTo(0, 0); window.Sky2027.launchShowcase(false);")
+        wait_until(
+            lambda: js(driver, "return window.Sky2027.getState().particles > 50;"),
+            timeout=4,
+            message=f"{label} firework burst for screenshot",
+        )
+        time.sleep(0.15)
         metrics = viewport_metrics(driver)
         REPORT["viewports"][label] = metrics
         try:
@@ -671,14 +714,14 @@ def test_viewports(driver):
                 return {
                   left: r.left, top: r.top, right: r.right, bottom: r.bottom,
                   vw: innerWidth, vh: innerHeight,
-                  visibleOptions: [...document.querySelectorAll('#sky-lab-panel [data-layer]')].filter(el => el.offsetParent !== null).length,
+                  visibleOptions: [...document.querySelectorAll('#sky-lab-panel [data-layer], #sky-lab-panel [data-mode]')].filter(el => el.offsetParent !== null).length,
                   expanded: document.getElementById('sky-lab-toggle').getAttribute('aria-expanded')
                 };
                 """,
             )
             check(panel["expanded"] == "true", "mobile sky lab did not open")
             check(panel["left"] >= -1 and panel["top"] >= -1 and panel["right"] <= panel["vw"] + 1 and panel["bottom"] <= panel["vh"] + 1, f"mobile sky lab panel outside viewport: {panel}")
-            check(panel["visibleOptions"] == 5, "mobile sky lab should show all five options")
+            check(panel["visibleOptions"] == 6, "mobile scene panel should show both sculpture modes and all four atmosphere layers")
             driver.save_screenshot(str(OUT / "mobile-sky-lab.png"))
             driver.find_element(By.ID, "sky-lab-close").click()
             wait_until(lambda: js(driver, "return document.getElementById('sky-lab-panel').hidden;"), 2, message="mobile sky lab close")
